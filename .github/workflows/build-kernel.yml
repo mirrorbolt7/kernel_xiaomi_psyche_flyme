@@ -1,0 +1,226 @@
+name: Build Mi 12X (psyche) FlymeAIOS 2 Kernel
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      ksu_mode:
+        description: "Root integration variant"
+        required: true
+        type: choice
+        options:
+          - both
+          - none
+          - bakasu
+        default: both
+      selinux_mode:
+        description: "SELinux mode (permissive for Flyme bringup, enforcing for daily driver)"
+        required: true
+        type: choice
+        options:
+          - permissive
+          - enforcing
+        default: permissive
+      flash_dtb:
+        description: "Flash compiled DTB inside AnyKernel3 zip (keep false to preserve stock DTB)"
+        required: true
+        type: boolean
+        default: false
+      enable_debugfs:
+        description: "Enable CONFIG_DEBUG_FS for bringup debugging"
+        required: true
+        type: boolean
+        default: false
+      create_release:
+        description: "Publish a GitHub Release with AnyKernel3 zips, raw bundles, and SHA256SUMS"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Static & Config Checks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install YAML linter dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-yaml
+
+      - name: Run repository checks
+        run: bash scripts/check-repo.sh
+
+  build:
+    name: Build psyche | ${{ matrix.ksu }} | ${{ (github.event_name == 'workflow_dispatch' && inputs.selinux_mode) || (startsWith(github.ref, 'refs/tags/v') && 'enforcing') || 'permissive' }}
+    needs: lint
+    runs-on: ubuntu-24.04
+    env:
+      SELINUX_MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.selinux_mode) || (startsWith(github.ref, 'refs/tags/v') && 'enforcing') || 'permissive' }}
+      FLASH_DTB: ${{ github.event_name == 'workflow_dispatch' && inputs.flash_dtb && 'true' || 'false' }}
+      ENABLE_DEBUGFS: ${{ github.event_name == 'workflow_dispatch' && inputs.enable_debugfs && 'true' || 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        ksu: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.ksu_mode == 'none' && '["none"]') || (github.event_name == 'workflow_dispatch' && inputs.ksu_mode == 'bakasu' && '["bakasu"]') || '["none","bakasu"]') }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space if needed
+        run: |
+          AVAIL_GB="$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')"
+          echo "Available root disk space: ${AVAIL_GB} GB"
+          if [ "$AVAIL_GB" -lt 25 ]; then
+            echo "Freeing unused runner directories for ThinLTO build..."
+            sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/share/swift || true
+            df -h /
+          fi
+
+      - name: Install kernel build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache cpio curl flex gawk git gzip \
+            libncurses-dev libssl-dev lz4 python3 tar zip \
+            clang lld llvm \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache_psyche
+          key: ${{ runner.os }}-psyche-ccache-${{ hashFiles('versions.env', 'configs/*.fragment') }}-${{ matrix.ksu }}-${{ env.SELINUX_MODE }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-psyche-ccache-${{ hashFiles('versions.env', 'configs/*.fragment') }}-${{ matrix.ksu }}-${{ env.SELINUX_MODE }}-
+            ${{ runner.os }}-psyche-ccache-${{ hashFiles('versions.env', 'configs/*.fragment') }}-
+            ${{ runner.os }}-psyche-ccache-
+
+      - name: Build FlymeAIOS 2 kernel for Mi 12X (psyche)
+        run: |
+          chmod +x scripts/build.sh scripts/verify-config.sh
+          bash scripts/build.sh \
+            --ksu "${{ matrix.ksu }}" \
+            --selinux "${{ env.SELINUX_MODE }}" \
+            --flash-dtb "${{ env.FLASH_DTB }}" \
+            --debugfs "${{ env.ENABLE_DEBUGFS }}" \
+            --out-dir dist \
+            --work-dir work
+
+      - name: Write build summary
+        run: |
+          set -euo pipefail
+          source dist/build-metadata.env
+          {
+            echo "### Mi 12X (\`psyche\`) FlymeAIOS 2 Kernel — ${KSU_LABEL} / ${SELINUX_LABEL}"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Kernel Release | \`${KERNEL_RELEASE}\` |"
+            echo "| Upstream Commit | \`${KERNEL_COMMIT}\` |"
+            echo "| AnyKernel3 Commit | \`${ANYKERNEL_COMMIT}\` |"
+            echo "| Root Mode | \`${KSU_LABEL}\` |"
+            echo "| SELinux Mode | \`${SELINUX_LABEL}\` |"
+            echo "| Flash DTB in Zip | \`${FLASH_DTB}\` (DTBO always preserved) |"
+            echo "| AnyKernel3 ZIP | \`${ZIP_FILE}\` (${ZIP_SIZE}) |"
+            echo "| Raw Bundle | \`${RAW_TARBALL}\` (Image ${IMAGE_SIZE}) |"
+            echo ""
+            echo '```text'
+            cat "dist/${SUM_FILE}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: flyme-psyche-${{ matrix.ksu }}-${{ env.SELINUX_MODE }}
+          path: |
+            dist/*.zip
+            dist/raw-*.tar.gz
+            dist/SHA256SUMS-*.txt
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      SELINUX_MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.selinux_mode) || (startsWith(github.ref, 'refs/tags/v') && 'enforcing') || 'permissive' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Prepare release metadata and combined checksums
+        id: meta
+        run: |
+          set -euo pipefail
+          source versions.env
+          cat release-assets/SHA256SUMS-*.txt | sort > release-assets/SHA256SUMS.txt
+          rm -f release-assets/SHA256SUMS-*.txt
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+          else
+            TAG_NAME="flyme-psyche-$(date -u +%Y%m%d)-r${GITHUB_RUN_NUMBER}"
+          fi
+
+          if [ "${SELINUX_MODE}" = "permissive" ]; then
+            PRERELEASE="true"
+            TITLE="FlymeAIOS 2 Kernel for Mi 12X (psyche) — ${TAG_NAME} (Bringup / Permissive)"
+          else
+            PRERELEASE="false"
+            TITLE="FlymeAIOS 2 Kernel for Mi 12X (psyche) — ${TAG_NAME}"
+          fi
+
+          {
+            echo "tag_name=${TAG_NAME}"
+            echo "title=${TITLE}"
+            echo "prerelease=${PRERELEASE}"
+            echo "kernel_commit=${KERNEL_COMMIT}"
+          } >> "$GITHUB_OUTPUT"
+
+          ls -lh release-assets/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          name: ${{ steps.meta.outputs.title }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          body: |
+            Automated Mi 12X (`psyche`) kernel build for **FlymeAIOS 2 (Flyme 12.6)** on stock **HyperOS / MIUI vendor**.
+
+            - **SELinux mode:** `${{ env.SELINUX_MODE }}`
+            - **Upstream base:** `fuxue-linkong/kernel_xiaomi_sm8250_mod` (`backport-5.10-bpf` @ `${{ steps.meta.outputs.kernel_commit }}`)
+            - **DTBO policy:** Stock HyperOS/MIUI `dtbo` is preserved (never overwritten).
+            - **Assets:** Flashable AnyKernel3 `.zip` + raw `Image`/`dtb`/`defconfig` tarball (`raw-*.tar.gz`) for direct `boot.img` repacking + `SHA256SUMS.txt`.
+          files: |
+            release-assets/*.zip
+            release-assets/raw-*.tar.gz
+            release-assets/SHA256SUMS.txt
