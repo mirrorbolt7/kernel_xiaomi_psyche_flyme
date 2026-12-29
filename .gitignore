@@ -1,0 +1,19 @@
+# Local build scratch & output directories
+work/
+out/
+dist/
+
+# Build artifacts
+*.zip
+*.tar.gz
+SHA256SUMS*.txt
+build-metadata.env
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# OS metadata
+.DS_Store
+Thumbs.db
