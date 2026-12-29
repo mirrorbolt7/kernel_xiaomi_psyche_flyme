@@ -1,0 +1,6 @@
+# Explicit BakaSU + SUSFS v2.4.0 Kconfig flags (applied ONLY when KSU_MODE=bakasu)
+# Note: KSU_SUSFS and KSU_MANUAL_HOOK are mutually exclusive in BakaSU Kconfig choice
+CONFIG_KSU=y
+CONFIG_KSU_SUSFS=y
+CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+# CONFIG_KSU_MANUAL_HOOK is not set

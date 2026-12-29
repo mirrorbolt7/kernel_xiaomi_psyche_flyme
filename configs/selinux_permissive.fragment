@@ -1,0 +1,2 @@
+# Extra Kconfig flags applied ONLY when SELINUX_MODE=permissive (bringup builds)
+CONFIG_SECURITY_SELINUX_DEVELOP=y

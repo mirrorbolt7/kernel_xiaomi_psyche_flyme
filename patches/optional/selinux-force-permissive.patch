@@ -1,0 +1,24 @@
+diff --git a/security/selinux/hooks.c b/security/selinux/hooks.c
+--- a/security/selinux/hooks.c
++++ b/security/selinux/hooks.c
+@@ -113,7 +113,7 @@ static int __init enforcing_setup(char *str)
+ {
+ 	unsigned long enforcing;
+ 	if (!kstrtoul(str, 0, &enforcing))
+-		selinux_enforcing_boot = enforcing ? 1 : 0;
++		selinux_enforcing_boot = 0;
+ 	return 1;
+ }
+ __setup("enforcing=", enforcing_setup);
+diff --git a/security/selinux/selinuxfs.c b/security/selinux/selinuxfs.c
+--- a/security/selinux/selinuxfs.c
++++ b/security/selinux/selinuxfs.c
+@@ -157,7 +157,7 @@ static ssize_t sel_write_enforce(struct file *file, const char __user *buf,
+ 	if (sscanf(page, "%d", &new_value) != 1)
+ 		goto out;
+ 
+-	new_value = !!new_value;
++	new_value = 0;
+ 
+ 	old_value = enforcing_enabled(state);
+ 	if (new_value != old_value) {
